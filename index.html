@@ -2087,6 +2087,65 @@ renderTeacher = function () {
   if (isAdmin()) { staffEnsureCard(); staffLoad(); } else { const c = $('#staff-card'); if (c) c.remove(); }
 };
 
+/* ---- Class assignments by teachers (teacher request 2026-12-10) ----
+   A teacher adds, edits and deletes the classes he or she set (row field `by` = the teacher's name); a class set by the
+   administrator (no `by`) or by another teacher shows "Set by …" and stays locked. The server (mt_api save_assign)
+   enforces the same rule; "Students whose Class / ID matches no code" stays an administrator setting. */
+const asNorm = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/đ/gi, 'd').toLowerCase().replace(/\s+/g, ' ').trim();
+const asMineBy = by => isAdmin() || (!!A && !!by && asNorm(by) === asNorm(A.name));
+const asRowBase = addAssignRow;
+addAssignRow = function (r) {
+  r = r || {}; const fresh = !r.code && !Object.keys(r.parts || {}).length;
+  const by = fresh ? (isAdmin() ? '' : ((A && A.name) || '')) : (r.by || '');
+  asRowBase(r);
+  const row = $$('#as-rows .as-row').pop(); if (!row) return;
+  row.dataset.by = by; const mine = fresh || asMineBy(by);
+  $$('input, button', row).forEach(el => { el.disabled = !mine; });
+  if (mine) $$('input[type=checkbox][data-p]', row).forEach(c => { c.closest('.as-cell').querySelector('input[type=number]').disabled = !c.checked; });
+  const tag = document.createElement('span'); tag.className = 'chip' + (mine ? ' gd' : ''); tag.style.cssText = 'align-self:flex-end;margin-bottom:8px';
+  tag.textContent = 'Set by ' + (by || 'the administrator') + (mine ? '' : ' · locked');
+  $('[data-as-del]', row).before(tag); row.classList.toggle('as-locked', !mine);
+};
+collectAssign = function (keepInputs) {
+  const els = $$('#as-rows .as-row'); if (asTouched && els.includes(asTouched)) { els.splice(els.indexOf(asTouched), 1); els.push(asTouched); }
+  const rows = els.map(row => { const parts = {}; $$('input[type=checkbox][data-p]', row).forEach(c => { if (!c.checked) return; const inp = c.closest('.as-cell').querySelector('input[type=number]'); let m = Math.round(+inp.value); const lo = minFor(c.dataset.p); if (!(m >= lo)) { m = lo; if (!keepInputs) inp.value = lo; } parts[c.dataset.p] = Math.min(180, m); }); if (parts.S0 && !parts.S1 && !parts.S2 && !parts.S3) delete parts.S0; const o = { code: $('.as-code', row).value.trim(), parts }; if (row.dataset.by) o.by = row.dataset.by; return o; }).filter(r => r.code && Object.keys(r.parts).length);
+  return { rows, others: $('#as-others') ? $('#as-others').value : 'full' };
+};
+const asFillBase = fillAssign;
+fillAssign = function () {
+  asFillBase(); if (!$('#as-rows') || !isStaff() || isAdmin()) return;
+  $('#as-add').hidden = false; $('#as-save').hidden = false;
+  let n = $('#as-teacher-note'); if (!n) { n = document.createElement('p'); n.id = 'as-teacher-note'; n.className = 'sub'; n.style.margin = '0 0 10px'; $('#as-rows').before(n); }
+  n.textContent = 'You can add a class, and change or delete the classes you set. Classes set by the administrator or another teacher are locked.';
+};
+const asCardBase = ensureAssignCard;
+ensureAssignCard = function () {
+  const made = asCardBase();
+  if (made) $('#as-rows').addEventListener('change', e => { const c = e.target.closest('input[type=checkbox][data-p]'); const row = c && c.closest('.as-row'); if (row && !row.classList.contains('as-locked')) c.closest('.as-cell').querySelector('input[type=number]').disabled = !c.checked; });
+  return made;
+};
+scheduleAssignSave = function () { assignHints(); if (!isStaff()) return; clearTimeout(asTimer); asTimer = setTimeout(autoSaveAssign, 1000); };
+const asSaveBase = saveSettings;
+saveSettings = function (st) { if (st && st.id === 'as-status' && !isAdmin()) { clearTimeout(asTimer); return autoSaveAssign(true); } return asSaveBase(st); };
+const asAutoBase = autoSaveAssign;
+autoSaveAssign = async function (pressed) {
+  if (isAdmin()) return asAutoBase();
+  if (asBusy) { asAgain = true; return; }
+  const assign = collectAssign(true), st = $('#as-status');
+  if (asJson(assign) === asJson(SET.assign)) { if (pressed === true) { st.hidden = false; st.className = 'status ok'; st.lastElementChild.textContent = 'Nothing to save.'; } return; }
+  const before = new Set((((SET.assign || {}).rows) || []).map(r => r.code));
+  st.hidden = false; st.className = 'status'; st.lastElementChild.textContent = 'Saving…'; asBusy = true;
+  try {
+    const j = await api('save_assign', { assign }); if (!j.ok) throw new Error(j.error);
+    SET = Object.assign({}, DEFAULT_SET, j.settings || SET); store.set('settings', SET); applySettings(); syncAssignUI();
+    if (j.warning) fillAssign(); else { asMoveLatest(); renderAssignLive(); }
+    const added = ((SET.assign || {}).rows || []).map(r => r.code).filter(c => !before.has(c));
+    st.className = j.warning ? 'status err' : 'status ok';
+    st.lastElementChild.textContent = (j.warning ? j.warning + '. ' : 'Saved automatically' + (added.length ? ' · ' + added.join(', ') + ' added' : '') + '.') + latestNote();
+  } catch (e) { st.className = 'status err'; st.lastElementChild.textContent = 'Could not save: ' + (e.message || 'error') + '. Press Save assignments to try again.'; }
+  finally { asBusy = false; if (asAgain) { asAgain = false; autoSaveAssign(); } }
+};
+
 /* ====================== BOOT ====================== */
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { S.lastTick = Date.now(); if (S.pending && CONFIG.API_URL) send(); } });
 window.addEventListener('beforeunload', () => { if (S.status === 'running') save(); });
